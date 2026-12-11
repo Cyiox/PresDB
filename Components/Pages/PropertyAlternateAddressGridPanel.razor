@@ -1,0 +1,293 @@
+@inject IPropertyService PropertyService
+
+@if (items == null)
+{
+    <p><em>Loading alternate addresses...</em></p>
+}
+else
+{
+    @if (!string.IsNullOrWhiteSpace(loadError))
+    {
+        <div class="alert alert-danger py-2 small">Unable to load alternate addresses: @loadError</div>
+    }
+
+    <div class="row">
+        <div class="col-12">
+            <DataGrid GridName="grdPropertyAlternateAddresses"
+                      TItem="PropertyAlternateAddressModel"
+                      Items="items"
+                      KeySelector="@((PropertyAlternateAddressModel item) => item.PropertyAlternateAddressId)"
+                      Columns="columns"
+                      OnValidateAndSaveItem="ValidateAndSaveItem"
+                      OnDeleteItem="DeleteItem"
+                      OnSortChanged="SortItems"
+                      SortColumn="@sortColumn"
+                      SortAscending="@sortAscending"
+                      ReadOnly="@ReadOnly"
+                      TotalItemCount="@(items?.Count ?? 0)"
+                      AllowAdd="true" />
+
+            @* Suggestions for the City/Town box in the edit row. Only rendered when an editable row can appear. *@
+            @if (!ReadOnly && cities.Count > 0)
+            {
+                <datalist id="alt-address-cities">
+                    @foreach (var city in cities)
+                    {
+                        <option value="@city"></option>
+                    }
+                </datalist>
+            }
+        </div>
+    </div>
+}
+
+<ConfirmDialog @ref="_confirmDialog" />
+
+
+
+@code {
+    [Parameter] public int PropertyId { get; set; }
+
+    /// <summary>
+    /// When true the grid renders without Add/Edit/Delete. The property details page requires the
+    /// ExpUseDB_Edit role to pass false.
+    /// </summary>
+    [Parameter] public bool ReadOnly { get; set; } = true;
+
+    /// <summary>
+    /// Raised after every load so the host can show a populated/empty indicator on the tab.
+    /// </summary>
+    [Parameter] public EventCallback<int> OnCountChanged { get; set; }
+
+    private List<PropertyAlternateAddressModel>? items;
+    private List<GridColumn<PropertyAlternateAddressModel>> columns = new();
+    private List<string> cities = new();
+
+    private string sortColumn = nameof(PropertyAlternateAddressModel.Street);
+    private bool sortAscending = true;
+    private int _loadedPropertyId;
+    private string? loadError;
+
+    private ConfirmDialog? _confirmDialog;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _loadedPropertyId = PropertyId;
+        SetupColumns();
+        await LoadData();
+        StateHasChanged();
+    }
+
+    // Reloads when the component is reused for a different property (same-route navigation);
+    // OnInitializedAsync runs only once, so the changed PropertyId is handled here.
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedPropertyId != PropertyId)
+        {
+            _loadedPropertyId = PropertyId;
+            await LoadData();
+            StateHasChanged();
+        }
+    }
+
+    private void SetupColumns()
+    {
+        columns = new()
+        {
+            new GridColumn<PropertyAlternateAddressModel>
+            {
+                Header = "Address",
+                SortField = nameof(PropertyAlternateAddressModel.Street),
+                DisplayTemplate = t => @<span>@t.Street</span>,
+                EditTemplate = (t, isAdding) => @<input type="text" maxlength="100" @bind="t.Street" class="form-control" />
+            },
+            new GridColumn<PropertyAlternateAddressModel>
+            {
+                Header = "Address 2",
+                SortField = nameof(PropertyAlternateAddressModel.Street2),
+                DisplayTemplate = t => @<span>@t.Street2</span>,
+                EditTemplate = (t, isAdding) => @<input type="text" maxlength="45" @bind="t.Street2" class="form-control" />
+            },
+            new GridColumn<PropertyAlternateAddressModel>
+            {
+                Header = "City/Town",
+                SortField = nameof(PropertyAlternateAddressModel.City),
+                DisplayTemplate = t => @<span>@t.City</span>,
+                EditTemplate = (t, isAdding) => @<input type="text" maxlength="50" @bind="t.City" class="form-control" list="alt-address-cities" />
+            },
+            new GridColumn<PropertyAlternateAddressModel>
+            {
+                Header = "State",
+                SortField = nameof(PropertyAlternateAddressModel.State),
+                DisplayTemplate = t => @<span>@t.State</span>,
+                EditTemplate = (t, isAdding) => @<input type="text" maxlength="2" @bind="t.State" class="form-control" style="text-transform: uppercase;" />
+            },
+            new GridColumn<PropertyAlternateAddressModel>
+            {
+                Header = "Zip",
+                SortField = nameof(PropertyAlternateAddressModel.Zip),
+                DisplayTemplate = t => @<span>@t.Zip</span>,
+                EditTemplate = (t, isAdding) => @<input type="text" maxlength="5" @bind="t.Zip" class="form-control" />
+            },
+            new GridColumn<PropertyAlternateAddressModel>
+            {
+                Header = "Zip+4",
+                SortField = nameof(PropertyAlternateAddressModel.Zip4),
+                DisplayTemplate = t => @<span>@t.Zip4</span>,
+                EditTemplate = (t, isAdding) => @<input type="text" maxlength="4" @bind="t.Zip4" class="form-control" />
+            }
+        };
+    }
+
+    private async Task LoadData()
+    {
+        try
+        {
+            if (cities.Count == 0)
+            {
+                cities = (await PropertyService.GetCityNamesAsync()).ToList();
+            }
+
+            var data = await PropertyService.GetAlternateAddressesAsync(PropertyId);
+            items = SortAddresses(data).ToList();
+            loadError = null;
+        }
+        catch (Exception ex)
+        {
+            loadError = ex.Message;
+            items = new List<PropertyAlternateAddressModel>();
+        }
+
+        await OnCountChanged.InvokeAsync(items?.Count ?? 0);
+        StateHasChanged();
+    }
+
+    /// <summary>
+    /// Orders the rows by the grid's current sort column. Kept explicit (rather than a dynamic LINQ
+    /// OrderBy string) so no extra package is required and every column stays type-safe.
+    /// </summary>
+    private IEnumerable<PropertyAlternateAddressModel> SortAddresses(IEnumerable<PropertyAlternateAddressModel> data)
+    {
+        Func<PropertyAlternateAddressModel, string> keySelector = sortColumn switch
+        {
+            nameof(PropertyAlternateAddressModel.Street) => a => a.Street,
+            nameof(PropertyAlternateAddressModel.Street2) => a => a.Street2,
+            nameof(PropertyAlternateAddressModel.City) => a => a.City,
+            nameof(PropertyAlternateAddressModel.State) => a => a.State,
+            nameof(PropertyAlternateAddressModel.Zip) => a => a.Zip,
+            nameof(PropertyAlternateAddressModel.Zip4) => a => a.Zip4,
+            _ => a => a.Street
+        };
+
+        return sortAscending
+            ? data.OrderBy(keySelector, StringComparer.OrdinalIgnoreCase)
+            : data.OrderByDescending(keySelector, StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Called by the grid for both a new row and an edit. Validation failures are returned so the grid
+    /// keeps the row open and shows the message under the offending column.
+    /// </summary>
+    private async Task<GridSaveResult> ValidateAndSaveItem(PropertyAlternateAddressModel item, bool isNew)
+    {
+        if (string.IsNullOrWhiteSpace(item.Street))
+        {
+            return FieldError(item, nameof(PropertyAlternateAddressModel.Street), "Address is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(item.City))
+        {
+            return FieldError(item, nameof(PropertyAlternateAddressModel.City), "City/Town is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(item.State))
+        {
+            return FieldError(item, nameof(PropertyAlternateAddressModel.State), "State is required.");
+        }
+
+        if (item.State.Trim().Length != 2)
+        {
+            return FieldError(item, nameof(PropertyAlternateAddressModel.State), "State must be 2 characters.");
+        }
+
+        if (string.IsNullOrWhiteSpace(item.Zip) || item.Zip.Trim().Length != 5 || !int.TryParse(item.Zip.Trim(), out _))
+        {
+            return FieldError(item, nameof(PropertyAlternateAddressModel.Zip), "ZIP code must be 5 digits.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.Zip4)
+            && (item.Zip4.Trim().Length != 4 || !int.TryParse(item.Zip4.Trim(), out _)))
+        {
+            return FieldError(item, nameof(PropertyAlternateAddressModel.Zip4), "ZIP+4 must be 4 digits.");
+        }
+
+        item.PropertyId = PropertyId;
+
+        try
+        {
+            if (isNew)
+            {
+                await PropertyService.AddAlternateAddressAsync(item);
+            }
+            else
+            {
+                await PropertyService.UpdateAlternateAddressAsync(item);
+            }
+
+            await LoadData();
+            // The grid draws from its Items parameter, which is only re-supplied when the host re-renders.
+            StateHasChanged();
+            return new GridSaveResult { Success = true };
+        }
+        catch (Exception ex)
+        {
+            return FieldError(item, string.Empty, ex.Message);
+        }
+    }
+
+    private async Task DeleteItem(PropertyAlternateAddressModel item)
+    {
+        if (item == null) return;
+
+        bool confirmed = await (_confirmDialog?.ShowAsync("Are you sure you want to delete this alternate address?") ?? Task.FromResult(false));
+        if (!confirmed) return;
+
+        try
+        {
+            await PropertyService.DeleteAlternateAddressAsync(item.PropertyAlternateAddressId, PropertyId);
+            await LoadData();
+            StateHasChanged();
+        }
+        catch (Exception ex)
+        {
+            loadError = ex.Message;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SortItems(string field)
+    {
+        if (sortColumn == field)
+        {
+            sortAscending = !sortAscending;
+        }
+        else
+        {
+            sortColumn = field;
+            sortAscending = true;
+        }
+
+        await LoadData();
+        StateHasChanged();
+    }
+
+    private static GridSaveResult FieldError(PropertyAlternateAddressModel item, string fieldName, string message)
+        => new()
+        {
+            Success = false,
+            GridValidationMessages = new()
+            {
+                [item] = new() { new GridValidationMessage { FieldName = fieldName, Message = message } }
+            }
+        };
+}

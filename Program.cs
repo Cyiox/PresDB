@@ -44,6 +44,9 @@ builder.Services.AddScoped<IImportReviewService, ImportReviewService>();
 builder.Services.AddScoped<NoticeStorageService>();
 builder.Services.AddScoped<PublishedReportStorageService>();
 
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient<GeocodingService>();
+
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
