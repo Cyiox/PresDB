@@ -5,6 +5,8 @@
 @attribute [Authorize(Policy = "ExpUseDB_Read")]
 @inject IPropertyService PropertyService
 @inject NavigationManager Navigation
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject ILogger<PropertyDetails> Logger
 
 <PageTitle>@(details?.Property.Name ?? "Property Inspector") - PresDB</PageTitle>
 
@@ -130,6 +132,8 @@ else
             <button class="btn @(TabClass("foa"))" @onclick='() => SetTab("foa")'><span class="@StatusClass(details.FoaRecords.Count > 0)">●</span> MassHousing FOA</button>
             <button class="btn @(TabClass("pbv"))" @onclick='() => SetTab("pbv")'><span class="@StatusClass(details.PbvRecords.Count > 0)">●</span> PBV</button>
             <button class="btn @(TabClass("comments"))" @onclick='() => SetTab("comments")'><span class="@StatusClass(!string.IsNullOrWhiteSpace(details.Comments))">●</span> At Risk / Comments</button>
+            <button class="btn @(TabClass("alternate-addresses"))" @onclick='() => SetTab("alternate-addresses")'><span class="@StatusClass(alternateAddressCount > 0)">●</span> Alternate Addresses</button>
+            <button class="btn @(TabClass("map"))" @onclick='() => SetTab("map")'><span class="@StatusClass(HasMapAddress)">●</span> Map</button>
         </div>
 
         <div class="p-4">
@@ -281,6 +285,24 @@ else
                     </table></div>
                 }
             }
+            else if (activeTab == "alternate-addresses")
+            {
+                <h2 class="h5">Alternate addresses</h2>
+                <p class="text-muted small">Additional addresses for this property.</p>
+                @* Keyed on the property so switching properties rebuilds the grid instead of reusing its state. *@
+                <PropertyAlternateAddressGridPanel @key="details.Property.PropertyId"
+                                                  PropertyId="details.Property.PropertyId"
+                                                  ReadOnly="@(!isEditUser)"
+                                                  OnCountChanged="OnAlternateAddressCountChanged" />
+            }
+            else if (activeTab == "map")
+            {
+                <h2 class="h5">Property map</h2>
+                <p class="text-muted small">Primary and alternate locations for this property.</p>
+                @* Keyed and lazy-rendered only when activeTab == "map" so Leaflet initializes against a visible container. *@
+                <PropertyMapPanel @key="details.Property.PropertyId"
+                                  Property="details.Property" />
+            }
             else
             {
                 <label class="form-label" for="property-comment">Comments</label>
@@ -327,16 +349,42 @@ else
     private string editedComment = string.Empty;
     private bool isSavingComment;
     private string? commentSaveMessage;
+    private bool isEditUser;
+    private int alternateAddressCount;
+   
+    private bool HasMapAddress => !string.IsNullOrWhiteSpace(details?.Property.Address) || alternateAddressCount > 0;
 
     protected override async Task OnParametersSetAsync()
     {
         isLoading = true;
         errorMessage = null;
         selectedContractIndex = 0;
+        alternateAddressCount = 0;
         try
         {
+            // The alternate address grid is editable only for users who may write to the database.
+            var authenticationState = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+            isEditUser = authenticationState.User.IsInRole("ExpUseDB_Edit")
+                || authenticationState.User.IsInRole("ExpUseDB_Admin");
+
             details = await PropertyService.GetPropertyDetailsAsync(PropertyId);
             editedComment = details?.Comments ?? string.Empty;
+
+            // Set the Alternate Addresses tab indicator up front, because the grid that normally reports
+            // this count is only rendered once its tab is opened. A failure here must not break the page -
+            // the tab simply keeps its empty (red) indicator.
+            try
+            {
+                alternateAddressCount = await PropertyService.GetAlternateAddressCountAsync(PropertyId);
+            }
+            catch (Exception exception)
+            {
+                alternateAddressCount = 0;
+                Logger.LogWarning(
+                    exception,
+                    "Unable to count alternate addresses for property {PropertyId}. The tab indicator will show empty.",
+                    PropertyId);
+            }
         }
         catch (Exception exception)
         {
@@ -347,6 +395,8 @@ else
             isLoading = false;
         }
     }
+
+    private void OnAlternateAddressCountChanged(int count) => alternateAddressCount = count;
 
     private void GoBack() => Navigation.NavigateTo("/");
 

@@ -53,6 +53,8 @@ public partial class PreservationTestContext : DbContext
 
     public virtual DbSet<Property> Properties { get; set; }
 
+    public virtual DbSet<PropertyAlternateAddress> PropertyAlternateAddresses { get; set; }
+        
     public virtual DbSet<Tbl40Tdocument> Tbl40Tdocuments { get; set; }
 
     public virtual DbSet<UsdaArchive> UsdaArchives { get; set; }
@@ -1882,6 +1884,36 @@ public partial class PreservationTestContext : DbContext
                 .HasColumnName("40bRestrictionNotes_c");
             entity.Property(e => e._40bTerminatedC).HasColumnName("40bTerminated_c");
         });
+
+        modelBuilder.Entity<PropertyAlternateAddress>(entity =>
+        {
+            entity.HasKey(e => e.PropertyAlternateAddressId).HasName("PropertyAlternateAddress_PK");
+
+            entity.ToTable("PropertyAlternateAddress");
+
+            entity.HasIndex(e => e.PropertyId, "PropertyAlternateAddress_PropertyID").HasFillFactor(90);
+
+            entity.Property(e => e.PropertyAlternateAddressId).HasColumnName("PropertyAlternateAddressID");
+            entity.Property(e => e.City).HasMaxLength(50);
+            entity.Property(e => e.PropertyId).HasColumnName("PropertyID");
+            entity.Property(e => e.RecAddBy).HasMaxLength(128);
+            entity.Property(e => e.RecAddDate)
+                .HasDefaultValueSql("(getdate())", "DF_PropertyAlternateAddress_RecAddDate")
+                .HasColumnType("datetime");
+            entity.Property(e => e.RecModBy).HasMaxLength(128);
+            entity.Property(e => e.RecModDate).HasColumnType("datetime");
+            entity.Property(e => e.State).HasMaxLength(2);
+            entity.Property(e => e.Street).HasMaxLength(100);
+            entity.Property(e => e.Street2).HasMaxLength(45);
+            entity.Property(e => e.Zip).HasMaxLength(5);
+            entity.Property(e => e.Zip4).HasMaxLength(4);
+
+            entity.HasOne(d => d.Property).WithMany(p => p.PropertyAlternateAddresses)
+                .HasForeignKey(d => d.PropertyId)
+                .OnDelete(DeleteBehavior.ClientSetNull)
+                .HasConstraintName("PropertyAlternateAddress_FK_Properties");
+        });
+
 
         modelBuilder.Entity<Tbl40Tdocument>(entity =>
         {

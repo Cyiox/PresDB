@@ -1,0 +1,53 @@
+@if (_isVisible)
+{
+    <!-- Backdrop -->
+    <div style="position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 1055;"></div>
+
+    <!-- Dialog -->
+    <div style="position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+                z-index: 1060; background: #fff; border-radius: 6px; box-shadow: 0 4px 24px rgba(0,0,0,0.25);
+                min-width: 320px; max-width: 480px; width: 90%; padding: 1.5rem;">
+        <div style="font-weight: 600; font-size: 1.05rem; margin-bottom: 0.75rem;">@_title</div>
+        <div style="margin-bottom: 1.25rem; color: #444;">
+            @((MarkupString)_message)
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+            <button class="btn btn-light" @onclick="OnCancel">Cancel</button>
+            <button class="btn btn-primary" @onclick="OnOk">OK</button>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _isVisible;
+    private string _title = "Confirm";
+    private string _message = string.Empty;
+    private TaskCompletionSource<bool>? _tcs;
+
+    /// <summary>
+    /// Shows the dialog and returns true if the user clicked OK, false if Cancel.
+    /// </summary>
+    public Task<bool> ShowAsync(string message, string title = "Confirm")
+    {
+        _title = title;
+        _message = message;
+        _tcs = new TaskCompletionSource<bool>();
+        _isVisible = true;
+        StateHasChanged();
+        return _tcs.Task;
+    }
+
+    private void OnOk()
+    {
+        _isVisible = false;
+        _tcs?.TrySetResult(true);
+        StateHasChanged();
+    }
+
+    private void OnCancel()
+    {
+        _isVisible = false;
+        _tcs?.TrySetResult(false);
+        StateHasChanged();
+    }
+}

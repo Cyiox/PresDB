@@ -1,20 +1,25 @@
 using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 using System.Data;
 using WebPresDB.Models;
 
 namespace WebPresDB.Services;
 
-public class PropertyService : IPropertyService
+public class PropertyService(
+    IConfiguration configuration,
+    PreservationTestContext db,
+    ILogger<PropertyService> logger) : IPropertyService
 {
-    private readonly string connectionString;
-    private readonly ILogger<PropertyService> logger;
+    // The EF Core DbContext is used for the alternate address and city look-ups. 
+    // Either the DbContext or raw SQL could be used.
+    // Recommend using DbContext for simple CRUD and sql for complicated queries that require multiple joins, window functions, or other advanced SQL features.
+    private readonly string connectionString = GetConnectionString(configuration);
 
-    public PropertyService(IConfiguration configuration, ILogger<PropertyService> logger)
+    private static string GetConnectionString(IConfiguration configuration)
     {
         var connectionName = configuration["Database:ConnectionStringName"] ?? "Default";
-        connectionString = configuration.GetConnectionString(connectionName)
+        return configuration.GetConnectionString(connectionName)
             ?? throw new InvalidOperationException($"ConnectionStrings:{connectionName} is not configured.");
-        this.logger = logger;
     }
 
     public async Task<PropertySearchPage> SearchPropertiesAsync(
@@ -580,6 +585,187 @@ public class PropertyService : IPropertyService
         updateCommand.Parameters.Add("@editedBy", SqlDbType.NVarChar, 255).Value = editedBy;
         await updateCommand.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<PropertyAlternateAddressModel>> GetAlternateAddressesAsync(
+        int propertyId,
+        CancellationToken cancellationToken = default)
+    {
+        var addresses = await db.PropertyAlternateAddresses
+            .AsNoTracking()
+            .Where(a => a.PropertyId == propertyId)
+            .OrderBy(a => a.Street)
+            .ThenBy(a => a.City)
+            .Select(a => new PropertyAlternateAddressModel
+            {
+                PropertyAlternateAddressId = a.PropertyAlternateAddressId,
+                PropertyId = a.PropertyId,
+                Street = a.Street,
+                Street2 = a.Street2 ?? string.Empty,
+                City = a.City,
+                State = a.State,
+                Zip = a.Zip,
+                Zip4 = a.Zip4 ?? string.Empty,
+                RecAddDate = a.RecAddDate,
+                RecAddBy = a.RecAddBy,
+                RecModDate = a.RecModDate,
+                RecModBy = a.RecModBy
+            })
+            .ToListAsync(cancellationToken);
+
+        logger.LogInformation(
+            "Alternate addresses loaded. PropertyId={PropertyId}, Count={Count}",
+            propertyId, addresses.Count);
+        return addresses;
+    }
+
+    public Task<int> GetAlternateAddressCountAsync(
+        int propertyId,
+        CancellationToken cancellationToken = default)
+        => db.PropertyAlternateAddresses
+            .AsNoTracking()
+            .CountAsync(a => a.PropertyId == propertyId, cancellationToken);
+
+    public async Task<PropertyAlternateAddressModel> AddAlternateAddressAsync(
+        PropertyAlternateAddressModel address,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.PropertyId <= 0)
+        {
+            throw new ArgumentException("A valid property ID is required.", nameof(address));
+        }
+
+        NormalizeAddress(address);
+        var editedBy = Environment.UserName;
+        var now = DateTime.Now;
+
+        var entity = new PropertyAlternateAddress
+        {
+            PropertyId = address.PropertyId,
+            Street = address.Street,
+            Street2 = address.Street2,
+            City = address.City,
+            State = address.State,
+            Zip = address.Zip,
+            Zip4 = address.Zip4,
+            RecAddDate = now,
+            RecAddBy = editedBy,
+            RecModDate = now,
+            RecModBy = editedBy
+        };
+
+        db.PropertyAlternateAddresses.Add(entity);
+        await db.SaveChangesAsync(cancellationToken);
+
+        address.PropertyAlternateAddressId = entity.PropertyAlternateAddressId;
+        address.RecAddDate = entity.RecAddDate;
+        address.RecAddBy = entity.RecAddBy;
+        address.RecModDate = entity.RecModDate;
+        address.RecModBy = entity.RecModBy;
+
+        logger.LogInformation(
+            "Alternate address added. PropertyId={PropertyId}, PropertyAlternateAddressId={AlternateAddressId}",
+            address.PropertyId, address.PropertyAlternateAddressId);
+        return address;
+    }
+
+    public async Task UpdateAlternateAddressAsync(
+        PropertyAlternateAddressModel address,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.PropertyAlternateAddressId <= 0)
+        {
+            throw new ArgumentException("A valid alternate address ID is required.", nameof(address));
+        }
+
+        NormalizeAddress(address);
+        var editedBy = Environment.UserName;
+
+        // PropertyID is part of the predicate so a stale row from another property can never be rewritten.
+        var entity = await db.PropertyAlternateAddresses
+            .FirstOrDefaultAsync(
+                a => a.PropertyAlternateAddressId == address.PropertyAlternateAddressId
+                     && a.PropertyId == address.PropertyId,
+                cancellationToken);
+
+        if (entity is null)
+        {
+            throw new InvalidOperationException(
+                $"Alternate address {address.PropertyAlternateAddressId} no longer exists for property {address.PropertyId}.");
+        }
+
+        entity.Street = address.Street;
+        entity.Street2 = address.Street2;
+        entity.City = address.City;
+        entity.State = address.State;
+        entity.Zip = address.Zip;
+        entity.Zip4 = address.Zip4;
+        entity.RecModDate = DateTime.Now;
+        entity.RecModBy = editedBy;
+
+        await db.SaveChangesAsync(cancellationToken);
+
+        address.RecModDate = entity.RecModDate;
+        address.RecModBy = entity.RecModBy;
+
+        logger.LogInformation(
+            "Alternate address updated. PropertyId={PropertyId}, PropertyAlternateAddressId={AlternateAddressId}",
+            address.PropertyId, address.PropertyAlternateAddressId);
+    }
+
+    public async Task DeleteAlternateAddressAsync(
+        int propertyAlternateAddressId,
+        int propertyId,
+        CancellationToken cancellationToken = default)
+    {
+        if (propertyAlternateAddressId <= 0)
+        {
+            throw new ArgumentException("A valid alternate address ID is required.", nameof(propertyAlternateAddressId));
+        }
+
+        // PropertyID is part of the predicate so an address belonging to another property is never removed.
+        var entity = await db.PropertyAlternateAddresses
+            .FirstOrDefaultAsync(
+                a => a.PropertyAlternateAddressId == propertyAlternateAddressId
+                     && a.PropertyId == propertyId,
+                cancellationToken);
+
+        if (entity is null)
+        {
+            throw new InvalidOperationException(
+                $"Alternate address {propertyAlternateAddressId} no longer exists for property {propertyId}.");
+        }
+
+        db.PropertyAlternateAddresses.Remove(entity);
+        await db.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation(
+            "Alternate address deleted. PropertyId={PropertyId}, PropertyAlternateAddressId={AlternateAddressId}",
+            propertyId, propertyAlternateAddressId);
+    }
+
+    public async Task<IReadOnlyList<string>> GetCityNamesAsync(CancellationToken cancellationToken = default)
+        => await db.ZCities
+            .AsNoTracking()
+            .Where(c => c.City != null && c.City.Trim() != "")
+            .OrderBy(c => c.City)
+            .Select(c => c.City!.Trim())
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// Applies the trimming that the fixed-length address columns require, so validation and the
+    /// stored value agree (e.g. a State of " ma " is saved as "MA").
+    /// </summary>
+    private static void NormalizeAddress(PropertyAlternateAddressModel address)
+    {
+        address.Street = address.Street?.Trim() ?? string.Empty;
+        address.Street2 = address.Street2?.Trim() ?? string.Empty;
+        address.City = address.City?.Trim() ?? string.Empty;
+        address.State = (address.State ?? string.Empty).Trim().ToUpperInvariant();
+        address.Zip = address.Zip?.Trim() ?? string.Empty;
+        address.Zip4 = address.Zip4?.Trim() ?? string.Empty;
     }
 
     private static PropertyModel ReadProperty(SqlDataReader reader) => new()

@@ -1,0 +1,780 @@
+﻿@typeparam TItem
+@namespace Shared.Components.DataGrid
+@using System.Text;
+@using System.Text.Json;
+@inject IJSRuntime JS
+
+@* Collocated script (Components/DataGrid/DataGrid.razor.js) supplies scrollToGridMessage. Declared here
+   rather than in the host page so every app that renders a grid gets the function for free. A module
+   script is evaluated once per document, so multiple grids on one page do not re-register it. *@
+<script type="module" src="@Assets["Components/DataGrid/DataGrid.razor.js"]"></script>
+
+<style>
+    .editable-grid textarea {
+        min-width: 300px;
+    }
+
+    .editable-grid td, .editable-grid th {
+        padding: 2px 4px 2px 4px; /* top,right,bottom,left */
+        line-height: 1;
+    }
+
+    .editable-grid button {
+        padding: 1px 5px 1px 5px; /* top,right,bottom,left */
+    }
+
+    .editable-grid-pager {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        margin-top: 4px;
+    }
+
+        .editable-grid-pager button {
+            padding: 1px 5px;
+            font-size: 0.8rem;
+        }
+
+        .editable-grid-pager input {
+            width: 48px;
+            height: 24px;
+            padding: 1px 4px;
+            font-size: 0.8rem;
+            display: inline-block;
+        }
+
+        .editable-grid-pager span {
+            font-size: 0.8rem;
+            white-space: nowrap;
+        }
+</style>
+
+<table class="table table-responsive table-bordered table-hover table-striped editable-grid mb-0" data-grid-identifier="@GridName">
+    <thead>
+        <tr>          
+            @foreach (var column in Columns)
+            {
+                <th class="@(IsEditing ? "" : "sort-link sort-hand")"
+                    @onclick="@(async () => { if (!IsEditing) await OnSort(column.SortField); })">
+                    @((MarkupString)column.Header)
+                    @if (SortColumn == column.SortField)
+                    {
+                        <span>@(SortAscending ? (MarkupString)"&uarr;" : (MarkupString)"&darr;")</span>
+                    }
+                </th>
+            }
+
+            <th style="white-space: nowrap;">
+                <label class="text-black-50" data-ignore-field-responsibility>@TotalItemCount recs</label>
+            </th>
+            <th>
+                @if (AllowAdd)
+                {
+                    <button class="btn btn-outline-success btn-sm" type="button" @onclick="OnAdd" disabled="@(IsEditing || ReadOnly)" data-ignore-field-responsibility>Add</button>
+                }
+            </th>
+        </tr>
+    </thead>
+    <tbody>
+        @if (GeneralValidationMessages.Any())
+        {
+            @* Messages that are not tied to one editable column (e.g. a database error returned by the API).
+               They are shown across the whole grid, otherwise they would never be visible. *@
+            <tr class="table-danger" id="@GeneralMessageRowId" data-ignore-field-responsibility="true">
+                <td colspan="@(Columns.Count() + 2)">
+                    <div class="text-danger fw-bold"><small>Save failed</small></div>
+                    @foreach (var message in GeneralValidationMessages)
+                    {
+                        <div class="text-danger"><small>@message.Message</small></div>
+                    }
+                </td>
+            </tr>
+        }
+      
+        @if (Items == null)
+        {
+            <tr><td colspan="@Columns.Count()+2"><em>Loading...</em></td></tr>
+        }
+        else //there are items
+        {
+            @if (IsAdding && !ReadOnly)
+            {
+                <tr>
+                    @foreach (var column in Columns)
+                    {
+                        <td>
+                            @column.EditTemplate(NewItem!, IsAdding)
+                            @if (ColumnMessages(NewItem, column).Any())
+                            {
+
+                                foreach (var message in ColumnMessages(NewItem, column))
+                                {
+                                    <div class="text-danger"><small>@message.Message</small></div>
+                                }
+                            }
+                        </td>
+                    }
+                    <td>
+                        <button class="btn btn-outline-success btn-sm" type="button" @onclick="OnAddSave">Save</button>
+                    </td>
+                    <td>
+                        <button class="btn btn-outline-secondary btn-sm" type="button" @onclick="OnAddCancel">Cancel</button>
+                    </td>
+                </tr>
+                @if (RowMessages(NewItem).Any())
+                {
+                    @* Show the failure in the row being added so it is visible without scrolling to the grid top *@
+                    <tr class="table-danger" id="@RowMessageRowId" data-ignore-field-responsibility="true">
+                        <td colspan="@(Columns.Count() + 2)">
+                            <div class="text-danger fw-bold"><small>Save failed</small></div>
+                            @foreach (var message in RowMessages(NewItem))
+                            {
+                                <div class="text-danger" aria-live="polite"><small>@message.Message</small></div>
+                            }
+                        </td>
+                    </tr>
+                }
+
+            }
+            
+            if (!Items.Any() && !IsAdding)
+            {
+                <tr><td colspan="@Columns.Count()+2">No data</td></tr>
+            }
+            else
+            {
+                @if (ShowTotalRow && TotalRowAtTop)
+                {
+                    <tr class="@TotalRowCss" data-ignore-field-responsibility="@ExludeFromFieldResponsibilityBadges">
+                        @foreach (var column in Columns)
+                        {
+                            <td>
+                                @GetColumnTotal(column)
+                            </td>
+                        }
+                    </tr>
+                }
+
+                @foreach (var item in Items)
+                {
+                    // Use KeySelector if available, otherwise fallback to reference Equals
+                    bool isEdit = EditItem != null && (KeySelector != null ? KeySelector(EditItem).Equals(KeySelector(item)) : EditItem.Equals(item));
+                    @if (isEdit)
+                    {
+                        <tr data-ignore-field-responsibility="@ExludeFromFieldResponsibilityBadges">
+                            @foreach (var column in Columns)
+                            {
+                                <td>
+                                    @column.EditTemplate(item, IsAdding)
+                                    @if (ColumnMessages(item, column).Any())
+                                    {
+
+                                        foreach (var message in ColumnMessages(item, column))
+                                        {
+                                            <div class="text-danger"><small>@message.Message</small></div>
+                                        }
+                                    }
+                                </td>
+                            }
+                            <td>
+                                <button class="btn btn-outline-success btn-sm" type="button" @onclick="() => OnSave(item)">Save</button>
+                            </td>
+                            <td>
+                                <button class="btn btn-outline-secondary btn-sm" type="button" @onclick="OnCancel">Cancel</button>
+                            </td>
+                        </tr>
+                        @if (RowMessages(item).Any())
+                        {
+                            @* Show the failure in the row being edited so it is visible without scrolling to the grid top *@
+                            <tr class="table-danger" id="@RowMessageRowId" data-ignore-field-responsibility="true">
+                                <td colspan="@(Columns.Count() + 2)">
+                                    <div class="text-danger fw-bold"><small>Save failed</small></div>
+                                    @foreach (var message in RowMessages(item))
+                                    {
+                                        <div class="text-danger" aria-live="polite"><small>@message.Message</small></div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+
+                    }
+                    else
+                    {
+                        <tr data-ignore-field-responsibility="@ExludeFromFieldResponsibilityBadges">
+                            @foreach (var column in Columns)
+                            {
+                                <td>
+                                    @column.DisplayTemplate(item)
+                                </td>
+                            }
+                            <td>
+                                <button class="btn btn-outline-warning btn-sm" type="button" @onclick="() => OnEdit(item)" disabled="@(IsEditing || ReadOnly)">Edit</button>
+                            </td>
+                            <td>
+                                @if (AllowDelete)
+                                {
+                                    <button class="btn btn-outline-danger btn-sm" type="button" @onclick="() => OnDelete(item)" disabled="@(IsEditing || ReadOnly)">Delete</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+
+                @if (ShowTotalRow && !TotalRowAtTop)
+                {
+                    <tr class="@TotalRowCss" data-ignore-field-responsibility="@ExludeFromFieldResponsibilityBadges">
+                        @foreach (var column in Columns)
+                        {
+                            <td>
+                                @GetColumnTotal(column)
+                            </td>
+                        }
+                    </tr>
+                }
+            }
+        }
+    </tbody>
+</table>
+
+@if (ShowPager)
+{
+    <div class="editable-grid-pager">
+        <button class="btn btn-sm btn-outline-primary" type="button" @onclick="GoToFirstPage" disabled="@(IsEditing || _page <= 1)">First</button>
+        <button class="btn btn-sm btn-outline-primary" type="button" @onclick="GoToPreviousPage" disabled="@(IsEditing || _page <= 1)">Previous</button>
+        <span class="mx-2">
+            Page
+            @* The inner form acts as a shield, stopping the Enter key from bubbling up *@
+            <form @onsubmit:preventDefault="true" @onsubmit:stopPropagation="true" class="d-inline">
+                <input @key="_inputKey"
+                       value="@_page"
+                       @onchange="OnPageInputChanged"
+                       class="form-control d-inline-block"
+                       style="width: 60px;" />
+            </form>
+            of @TotalPages
+        </span>
+        <button class="btn btn-sm btn-outline-primary" type="button" @onclick="GoToNextPage" disabled="@(IsEditing || _page >= TotalPages)">Next</button>
+        <button class="btn btn-sm btn-outline-primary" type="button" @onclick="GoToLastPage" disabled="@(IsEditing || _page >= TotalPages)">Last</button>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public string GridName { get; set; }
+    [Parameter, EditorRequired] public IEnumerable<TItem>? Items { get; set; }
+    [Parameter] public List<GridColumn<TItem>> Columns { get; set; } = new();
+    [Parameter] public RenderFragment? FilterTemplate { get; set; }
+
+    /// <summary>
+    /// Saves an added or edited row. Return a failed <see cref="Shared.Components.DataGrid.GridSaveResult"/> to keep
+    /// the row open with its validation messages. Allow null for a read-only grid.
+    /// </summary>
+    /// <remarks>
+    /// <b>Hosts must call <c>StateHasChanged()</c> after reloading their bound collection.</b>
+    /// The grid calls <c>StateHasChanged()</c> on itself afterwards, but that only re-renders the grid, which
+    /// draws from its <see cref="Items"/> parameter. That parameter is only re-supplied when the <i>host</i>
+    /// re-renders, and assigning a field in your handler does not schedule one. Without the host-side call the
+    /// saved row is not reflected in the grid until something else re-renders the page.
+    /// </remarks>
+    [Parameter] public Func<TItem, bool, Task<GridSaveResult>>? OnValidateAndSaveItem { get; set; } //allow null for readonly grid
+
+
+    /// <summary>
+    /// Deletes the row after the grid's delete button is pressed. The handler shows any confirmation
+    /// prompt and performs the API call.
+    /// </summary>
+    /// <remarks>
+    /// <b>Hosts must call <c>StateHasChanged()</c> after reloading their bound collection.</b>
+    /// The grid calls <c>StateHasChanged()</c> on itself afterwards, but that only re-renders the grid, which
+    /// draws from its <see cref="Items"/> parameter. That parameter is only re-supplied when the <i>host</i>
+    /// re-renders, and assigning a field in your handler does not schedule one. Without the host-side call the
+    /// deleted row stays visible until something else re-renders the page.
+    /// </remarks>
+    [Parameter] public Func<TItem, Task>? OnDeleteItem { get; set; }
+
+    [Parameter] public EventCallback<string> OnSortChanged { get; set; }
+    [Parameter] public string? SortColumn { get; set; }
+    [Parameter] public bool SortAscending { get; set; }
+    [Parameter] public int PageSize { get; set; } = 10;
+    [Parameter] public int TotalItemCount { get; set; }
+
+    /// <summary>
+    /// Optional starting page. Adopted when first supplied (and again whenever the host changes
+    /// the value, e.g. a project switch). The grid keeps its own page state so it can clamp when
+    /// the item count shrinks (a delete) without the host tracking or correcting it. Hosts react
+    /// to <see cref="OnPageChanged"/> instead of storing the page themselves.
+    /// </summary>
+    [Parameter] public int? InitialPage { get; set; }
+
+    [Parameter] public EventCallback<int> OnPageChanged { get; set; }
+    [Parameter] public bool ShowPager { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+
+    [Parameter] public bool ShowTotalRow { get; set; }
+    [Parameter] public bool TotalRowAtTop { get; set; } = false;
+    [Parameter] public string? TotalRowCss { get; set; }
+
+    /// <summary>
+    /// Supplies the total for a column across <b>every</b> matching row, not just the rows on the
+    /// current page. Use it for paged grids (the grid can only see <see cref="Items"/>, which is one
+    /// page) by sourcing the value from the API - e.g. <c>PagedResult.GetTotalSum</c>. Return null
+    /// to fall back to summing the items on the current page.
+    /// The argument is the column's <see cref="GridColumn{T}.SortField"/> (or its header when
+    /// SortField is empty), so the host can switch on the property name.
+    /// </summary>
+    [Parameter] public Func<GridColumn<TItem>, object?>? TotalSumSelector { get; set; }
+    /// <summary>
+    /// Delegate returning true if the item is voided.
+    /// Totals will only sum items where this evaluates to null or false.
+    /// </summary>
+    [Parameter] public Func<TItem, bool?>? VoidSelector { get; set; }
+
+    [Parameter] public bool AllowAdd { get; set; } = true;
+    [Parameter] public bool AllowDelete { get; set; } = true;
+
+    [Parameter] public Func<TItem, object>? KeySelector { get; set; }
+    [Parameter] public bool ExludeFromFieldResponsibilityBadges { get; set; } = true;
+
+    //private string? ExludeFromFieldResponsibilityAttributeValue =>
+      //  ExludeFromFieldResponsibilityBadges ? "" : null;
+  
+
+    // The page the grid is actually on. Owned here (not by the host) so it can be clamped when
+    // the item count shrinks beneath it - e.g. deleting the last row on page 2 leaves only 1 page.
+    private int _page = 1;
+    private int? _lastInitialPage;
+
+    // Set when the clamp corrects the page, consumed in OnAfterRenderAsync so the host reloads
+    // the page we actually landed on. Stored with the page number so it fires only once per
+    // correction, even if the host doesn't echo the value back.
+    private int? _pendingClampNotify;
+
+    // Math.Max(1, ...) so an empty grid reports "Page 1 of 1" rather than "Page 1 of 0".
+    private int TotalPages => PageSize > 0
+        ? Math.Max(1, (int)Math.Ceiling((double)TotalItemCount / PageSize))
+        : 1;
+
+    /// <summary>
+    /// Adopts an initial/reset page from the host, then clamps a page that no longer exists.
+    /// The clamp cannot invoke OnPageChanged here (parameters must not trigger callbacks during
+    /// this phase), so it records the correction for OnAfterRenderAsync to announce.
+    /// </summary>
+    protected override void OnParametersSet()
+    {
+        // Adopt a new starting page whenever the host changes it.
+        if (InitialPage.HasValue && InitialPage != _lastInitialPage)
+        {
+            _lastInitialPage = InitialPage;
+            _page = InitialPage.Value;
+        }
+
+        if (_page < 1)
+            _page = 1;
+
+        // Data shrank beneath us (a delete emptied this page) - step back to the last real page.
+        // Only meaningful when a pager is shown: an unpaged grid always renders from item 1 and
+        // has no controllable page, so correcting it here would just fire a spurious reload.
+        if (ShowPager && _page > TotalPages)
+        {
+            _page = TotalPages;
+            _inputKey++;   // refresh the input so it stops showing the stale number
+
+            // Announce it after render so the host loads the rows for the page we now show.
+            _pendingClampNotify = _page;
+        }
+    }
+
+    
+    private Dictionary<object, List<GridValidationMessage>> ValidationMessages { get; set; } = new();
+
+    private TItem? EditItem;
+    private TItem? NewItem;
+    public bool IsAdding => NewItem != null;
+    private bool IsEditing => EditItem != null || IsAdding;
+    private TItem? EditItemOriginal;
+    private int _inputKey = 0; // Used to force-reset the page input element
+
+    /// <summary>
+    /// Grid-level block for messages that have no row on screen to live in: an empty FieldName (how handlers
+    /// report a general failure) or a field name that isn't an editable grid column. Messages with an empty
+    /// FieldName for the row being edited/added are rendered inside that row instead (see
+    /// <see cref="RowMessages"/>), so they are excluded here to avoid showing them twice.
+    /// </summary>
+    private IEnumerable<GridValidationMessage> GeneralValidationMessages
+    {
+        get
+        {
+            if (ValidationMessages == null || ValidationMessages.Count == 0)
+                return Enumerable.Empty<GridValidationMessage>();
+
+            var currentItem = IsAdding ? (object?)NewItem : EditItem;
+            var messages = new List<GridValidationMessage>();
+
+            foreach (var entry in ValidationMessages)
+            {
+                var rowShowsItsOwn = currentItem != null && Equals(entry.Key, currentItem);
+                var values = entry.Value ?? new List<GridValidationMessage>();
+
+                messages.AddRange(values.Where(m =>
+                    IsGeneralMessage(m)
+                    && !(rowShowsItsOwn && string.IsNullOrWhiteSpace(m.FieldName))));
+            }
+
+            return messages;
+        }
+    }
+
+    /// <summary>
+    /// Messages for the row being edited/added that have no FieldName - the way handlers report a general
+    /// failure such as a database/API error. Rendered in a sub-row directly under that row. Field-level
+    /// messages stay under their own column (see <see cref="ColumnMessages"/>).
+    /// </summary>
+    private IEnumerable<GridValidationMessage> RowMessages(TItem? item)
+    {
+        if (item == null || ValidationMessages == null || !ValidationMessages.TryGetValue(item, out var messages) || messages == null)
+            return Enumerable.Empty<GridValidationMessage>();
+
+        return messages.Where(m => string.IsNullOrWhiteSpace(m.FieldName)).ToList();
+    }
+
+    /// <summary>
+    /// Field-level messages for one column, matched case-insensitively because pages spell FieldName as the
+    /// property name while the column's SortField may differ in casing (e.g. "FSourceCode" vs "FsourceCode").
+    /// </summary>
+    private IEnumerable<GridValidationMessage> ColumnMessages(TItem? item, GridColumn<TItem> column)
+    {
+        if (item == null || ValidationMessages == null || string.IsNullOrWhiteSpace(column.SortField))
+            return Enumerable.Empty<GridValidationMessage>();
+
+        if (!ValidationMessages.TryGetValue(item, out var messages) || messages == null)
+            return Enumerable.Empty<GridValidationMessage>();
+
+        return messages
+            .Where(m => string.Equals(m.FieldName, column.SortField, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+    }
+
+    private bool IsGeneralMessage(GridValidationMessage message)
+    {
+        return string.IsNullOrWhiteSpace(message.FieldName)
+            || !Columns.Any(c => string.Equals(c.SortField, message.FieldName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Element id of the grid-level message block at the top of the grid.</summary>
+    private string GeneralMessageRowId => $"grid-msg-{GridIdPart}";
+
+    /// <summary>Element id of the message sub-row rendered under the row being edited/added.</summary>
+    private string RowMessageRowId => $"grid-msg-row-{GridIdPart}";
+
+    private string GridIdPart => new string((string.IsNullOrWhiteSpace(GridName) ? "grid" : GridName)
+        .Select(ch => char.IsLetterOrDigit(ch) ? ch : '-').ToArray());
+
+    private bool _scrollToMessagesOnRender;
+
+    /// <summary>
+    /// Announces a page correction to the host. Runs after render rather than during parameter
+    /// setting, which is the safe point to raise a callback. The pending value is cleared before
+    /// invoking so a host that doesn't echo the page back cannot cause a repeat.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_pendingClampNotify.HasValue)
+        {
+            var correctedPage = _pendingClampNotify.Value;
+            _pendingClampNotify = null;
+
+            if (OnPageChanged.HasDelegate)
+            {
+                await OnPageChanged.InvokeAsync(correctedPage);
+                return;   // the host's reload re-renders; don't continue into the scroll logic
+            }
+        }
+
+        if (!_scrollToMessagesOnRender)
+            return;
+
+        _scrollToMessagesOnRender = false;
+
+        try
+        {
+            await JS.InvokeVoidAsync("scrollToGridMessage", RowMessageRowId, GeneralMessageRowId);
+        }
+        catch (JSDisconnectedException)
+        {
+            // Circuit closed before the scroll ran - nothing to do.
+        }
+        catch (InvalidOperationException)
+        {
+            // JS interop not available (prerendering) - the message is still on screen.
+        }
+    }
+
+    public TItem? GetOriginalItemSnapshot() => EditItemOriginal;
+
+    private void OnEdit(TItem item)
+    {
+        if (ReadOnly) return;
+        EditItem = item;
+        // Deep copy using JSON serialization
+        EditItemOriginal = JsonSerializer.Deserialize<TItem>(JsonSerializer.Serialize(item));
+        StateHasChanged();
+    }
+
+    private void OnCancel()
+    {
+        if (EditItem != null && EditItemOriginal != null)
+        {
+            // Copy properties back from EditItemOriginal to EditItem
+            foreach (var prop in typeof(TItem).GetProperties())
+            {
+                if (prop.CanWrite)
+                {
+                    prop.SetValue(EditItem, prop.GetValue(EditItemOriginal));
+                }
+            }
+        }
+        EditItem = default;
+        NewItem = default;
+        ValidationMessages.Clear();
+        StateHasChanged();
+    }
+    private async Task OnSave(TItem item)
+    {
+        if (ReadOnly) return;
+
+        if (OnValidateAndSaveItem != null)
+        {
+            GridSaveResult? result = null;
+            try
+            {
+                result = await OnValidateAndSaveItem(item, false);
+            }
+            catch
+            {
+                EditItem = default;
+                EditItemOriginal = default;
+                ValidationMessages.Clear();
+                StateHasChanged();
+                throw;
+            }
+
+            if (result != null && !result.Success && result.GridValidationMessages != null)
+            {
+                ValidationMessages = result.GridValidationMessages;
+                _scrollToMessagesOnRender = true;
+
+                StateHasChanged();
+                return;
+            }
+
+            ValidationMessages.Clear();
+            EditItem = default;
+            EditItemOriginal = default;
+            StateHasChanged();
+        }
+        else
+        {
+            // No handler supplied — clear edit state
+            ValidationMessages.Clear();
+            EditItem = default;
+            EditItemOriginal = default;
+            StateHasChanged();
+        }
+    }
+
+    private async Task OnDelete(TItem item)
+    {
+        if (ReadOnly) return;
+        if (OnDeleteItem != null)
+        {
+            await OnDeleteItem(item);
+            StateHasChanged();
+        }
+    }
+
+    private void OnAdd()
+    {
+        if (ReadOnly) return;
+        NewItem = Activator.CreateInstance<TItem>();
+    }
+
+    private async Task OnAddSave()
+    {
+        if (ReadOnly) return;
+
+        if (NewItem != null)
+        {
+            if (OnValidateAndSaveItem != null)
+            {
+                GridSaveResult? result = null;
+                try
+                {
+                    result = await OnValidateAndSaveItem(NewItem, true);
+                }
+                catch
+                {
+                    // Ensure UI doesn't get stuck in adding state if handler throws.
+                    NewItem = default;
+                    ValidationMessages.Clear(); // Clean up state
+                    StateHasChanged();          //Force re-render to unlock Add button
+                    throw;
+                }
+
+                if (result != null && !result.Success && result.GridValidationMessages != null)
+                {
+                    ValidationMessages = result.GridValidationMessages;
+                    _scrollToMessagesOnRender = true;
+
+                    StateHasChanged();
+                    return;
+                }
+                ValidationMessages.Clear();
+                NewItem = default;              //Resetting this makes IsAdding false
+                StateHasChanged();              //Re-enables Add/Edit/Delete buttons
+            }
+            else
+            {
+                // No handler supplied — clear adding state
+                ValidationMessages.Clear();
+                NewItem = default;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private void OnAddCancel()
+    {
+        NewItem = default;
+        ValidationMessages.Clear();
+        StateHasChanged();
+    }
+
+    private async Task OnSort(string field)
+    {
+        if (IsEditing) return;
+
+        // Sorting restarts at the first page. The grid owns the page number, so it must reset
+        // it here - hosts reload page 1 from their OnSortChanged handler, but nothing else tells
+        // the pager, which would otherwise keep showing the old page over the new rows.
+        // Deliberately does NOT fire OnPageChanged: the host's OnSortChanged already reloads,
+        // so firing both would double-fetch.
+        if (_page != 1)
+        {
+            _page = 1;
+            _inputKey++;
+        }
+
+        await OnSortChanged.InvokeAsync(field);
+    }
+
+  
+
+    /// <summary>
+    /// Single place that moves the page. Clamps to [1, TotalPages], updates the grid-owned page
+    /// first so the pager is correct even before the host re-renders, then asks the host for that
+    /// page. Fires nothing when the page doesn't actually change - that is what stops a reload loop.
+    /// </summary>
+    private async Task SetPage(int newPage)
+    {
+        if (IsEditing) return;
+
+        var clamped = Math.Max(1, Math.Min(newPage, TotalPages));
+
+        if (clamped == _page)
+        {
+            _inputKey++;   // refresh the input; it may hold a rejected typed value
+            return;
+        }
+
+        _page = clamped;
+
+        if (OnPageChanged.HasDelegate)
+            await OnPageChanged.InvokeAsync(_page);
+    }
+
+    private Task GoToFirstPage()    => SetPage(1);
+    private Task GoToPreviousPage() => SetPage(_page - 1);
+    private Task GoToNextPage()     => SetPage(_page + 1);
+    private Task GoToLastPage()     => SetPage(TotalPages);
+
+    private async Task OnPageInputChanged(ChangeEventArgs e)
+    {
+        if (IsEditing) return;
+
+        if (int.TryParse(e.Value?.ToString(), out int newPage))
+        {
+            await SetPage(newPage);
+        }
+        else
+        {
+            // Bad input: put the input back to the current page.
+            _inputKey++;
+            StateHasChanged();
+        }
+    }
+
+     private object? GetColumnTotal(GridColumn<TItem> column)
+    {
+        if (!column.ShowTotal && string.IsNullOrEmpty(column.TotalRowText)) return null;
+
+        // A pure label column (e.g. the "Total" caption in the first column) shows just its text.
+        if (!column.ShowTotal) return column.TotalRowText;
+
+        object? total = null;
+
+        // A host-supplied whole-result sum wins: paged grids only hold one page of Items here.
+        var suppliedTotal = TotalSumSelector?.Invoke(column);
+        if (suppliedTotal != null)
+        {
+            total = suppliedTotal;
+        }
+        else if (Items != null)
+        {
+            var prop = typeof(TItem).GetProperty(column.SortField ?? column.Header);
+            if (prop == null && string.IsNullOrEmpty(column.TotalRowText)) return null;
+
+            if (prop != null)
+            {
+                // Filter to only items where void is null or false
+                var activeItems = VoidSelector != null
+                    ? Items.Where(x => VoidSelector(x) != true)
+                    : Items;
+
+                if (prop.PropertyType == typeof(int) || prop.PropertyType == typeof(int?))
+                    total = activeItems.Sum(x => (int?)prop.GetValue(x) ?? 0);
+                else if (prop.PropertyType == typeof(decimal) || prop.PropertyType == typeof(decimal?))
+                    total = activeItems.Sum(x => (decimal?)prop.GetValue(x) ?? 0m);
+                else if (prop.PropertyType == typeof(double) || prop.PropertyType == typeof(double?))
+                    total = activeItems.Sum(x => (double?)prop.GetValue(x) ?? 0.0);
+                else if (prop.PropertyType == typeof(float) || prop.PropertyType == typeof(float?))
+                    total = activeItems.Sum(x => (float?)prop.GetValue(x) ?? 0f);
+            }
+        }
+
+        // TotalRowText labels the value ("Total", "Total Amount"); it must never replace the number.
+        if (string.IsNullOrWhiteSpace(column.TotalRowText)) return total;
+
+        total ??= 0m;
+
+        var format = column.TotalFormat;
+        if (string.IsNullOrEmpty(format))
+        {
+            // Currency columns format by default so the row reads "$1,234.00", not "1234".
+            var propertyType = typeof(TItem).GetProperty(column.SortField ?? column.Header)?.PropertyType;
+            var isNumeric = total is decimal or double or float
+                || propertyType == typeof(decimal) || propertyType == typeof(decimal?)
+                || propertyType == typeof(double) || propertyType == typeof(double?)
+                || propertyType == typeof(float) || propertyType == typeof(float?);
+
+            format = isNumeric ? "C" : "N0";
+        }
+
+        try
+        {
+            return $"{column.TotalRowText} {string.Format($"{{0:{format}}}", total)}";
+        }
+        catch (FormatException)
+        {
+            return $"{column.TotalRowText} {total}";
+        }
+    }
+}

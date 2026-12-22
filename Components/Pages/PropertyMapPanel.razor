@@ -1,0 +1,186 @@
+﻿@* Components/PropertyMapPanel.razor *@
+@using WebPresDB.Models
+@inject IPropertyService PropertyService
+@inject GeocodingService Geocoder
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@if (isLoading)
+{
+    <p class="text-muted">Loading map coordinates...</p>
+}
+else if (pins.Count == 0)
+{
+    <div class="alert alert-warning mb-0">
+        No mappable coordinates were found for this property's primary or alternate addresses.
+    </div>
+}
+else
+{
+    <div id="@mapContainerId" class="border rounded mb-3" style="height: 450px; width: 100%;"></div>
+
+    <div class="table-responsive">
+        <table class="table table-sm table-bordered align-middle mb-0 small">
+            <thead class="table-light">
+                <tr>
+                    <th>Type</th>
+                    <th>Address</th>
+                    <th>Coordinates</th>
+                    <th>External Maps</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var pin in pins)
+                {
+                    <tr>
+                        <td>
+                            <span class="badge @(pin.IsPrimary ? "bg-primary" : "bg-secondary")">
+                                @(pin.IsPrimary ? "Primary" : "Alternate")
+                            </span>
+                        </td>
+                        <td>@pin.FullAddress</td>
+                        <td class="text-muted">@pin.Latitude.ToString("F6"), @pin.Longitude.ToString("F6")</td>
+                        <td>
+                            <a href="https://www.google.com/maps/search/?api=1&query=@pin.Latitude,@pin.Longitude"
+                               target="_blank" rel="noopener noreferrer" class="me-2">Google Maps</a>
+                         
+                            <a href="@GetMassMapperUrl(pin.Latitude, pin.Longitude)"
+                               target="_blank" rel="noopener noreferrer">MassMapper</a>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@if (unmatchedAddresses.Count > 0)
+{
+    <div class="alert alert-warning small mt-3 mb-0">
+        <strong>Could not locate on map:</strong> @string.Join("; ", unmatchedAddresses)
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public PropertyModel Property { get; set; } = default!;
+
+    private readonly string mapContainerId = $"property-map-{Guid.NewGuid():N}";
+    private readonly List<MapPinDto> pins = new();
+    private readonly List<string> unmatchedAddresses = new();
+
+    private IJSObjectReference? mapModule;
+    private bool isLoading = true;
+    private bool mapInitialized;
+
+    protected override async Task OnInitializedAsync()
+    {
+        isLoading = true;
+        pins.Clear();
+        unmatchedAddresses.Clear();
+
+        try
+        {
+            // 1. Geocode primary property address
+            await AddAddressPinAsync(
+                label: string.IsNullOrWhiteSpace(Property.Name) ? "Primary Property" : Property.Name,
+                street: Property.Address,
+                city: Property.City,
+                state: Property.State,
+                zip: Property.Zip,
+                isPrimary: true);
+
+            // 2. Load and geocode alternate addresses (adjust method name to match your IPropertyService)
+            var alternates = await PropertyService.GetAlternateAddressesAsync(Property.PropertyId);
+            foreach (var alt in alternates)
+            {
+                await AddAddressPinAsync(
+                    label: "Alternate Site",
+                    street: alt.Street,
+                    city: alt.City,
+                    state: alt.State,
+                    zip: alt.Zip,
+                    isPrimary: false);
+            }
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Runs after isLoading becomes false and <div id="@mapContainerId"> is mounted and visible.
+        if (!isLoading && !mapInitialized && pins.Count > 0)
+        {
+            mapInitialized = true;
+            mapModule = await JS.InvokeAsync<IJSObjectReference>("import", "./leafletMap.js");
+            await mapModule.InvokeVoidAsync("initPropertyMap", mapContainerId, pins);
+        }
+    }
+
+    private async Task AddAddressPinAsync(
+        string label,
+        string? street,
+        string? city,
+        string? state,
+        string? zip,
+        bool isPrimary)
+    {
+        if (string.IsNullOrWhiteSpace(street))
+        {
+            return;
+        }
+
+        var fullAddress = $"{street}, {city}, {state} {zip}".Trim().TrimEnd(',');
+        var coords = await Geocoder.GeocodeAddressAsync(fullAddress);
+
+        if (coords.HasValue)
+        {
+            pins.Add(new MapPinDto(
+                Label: label,
+                FullAddress: fullAddress,
+                Latitude: coords.Value.Lat,
+                Longitude: coords.Value.Lng,
+                IsPrimary: isPrimary));
+        }
+        else
+        {
+            unmatchedAddresses.Add(fullAddress);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (mapModule is not null)
+        {
+            try
+            {
+                await mapModule.InvokeVoidAsync("disposeMap", mapContainerId);
+                await mapModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // Circuit already closed
+            }
+        }
+    }
+    private static string GetMassMapperUrl(double lat, double lng, double delta = 0.002)
+    {
+        var minLng = (lng - delta).ToString("F6", System.Globalization.CultureInfo.InvariantCulture);
+        var minLat = (lat - delta).ToString("F6", System.Globalization.CultureInfo.InvariantCulture);
+        var maxLng = (lng + delta).ToString("F6", System.Globalization.CultureInfo.InvariantCulture);
+        var maxLat = (lat + delta).ToString("F6", System.Globalization.CultureInfo.InvariantCulture);
+
+        return $"https://maps.massgis.digital.mass.gov/MassMapper/MassMapper.html?b={minLng},{minLat},{maxLng},{maxLat}";
+    }
+    private sealed record MapPinDto(
+        string Label,
+        string FullAddress,
+        double Latitude,
+        double Longitude,
+        bool IsPrimary);
+
+
+
+}
